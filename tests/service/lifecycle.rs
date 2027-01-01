@@ -336,3 +336,29 @@ fn stopping_supervised_executions_disables_their_tasks() {
         })
     });
 }
+
+#[test]
+fn interrupt_rejects_writes_while_scheduler_waits_for_sqlite() {
+    let dir = tempdir().unwrap();
+    let mut s = Service::start(dir.path());
+    let path = s.create(json!({
+        "name":"blocked", "kind":"resident",
+        "command":"while [ ! -f finish ]; do sleep 0.05; done"
+    }));
+    let run = s.run(&path);
+    let db = rusqlite::Connection::open(dir.path().join("rooster.db")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    fs::write(dir.path().join("finish"), "").unwrap();
+    wait_until(|| gone(&run["pid"]));
+
+    // The scheduler cannot persist the exit until this transaction ends.
+    s.interrupt();
+    wait_until(|| s.request("GET", "/api/health", None, &[]).0 == 422);
+    assert_eq!(
+        s.json("DELETE", &path, None, 422),
+        json!({"error":"shutting down"})
+    );
+    db.execute_batch("ROLLBACK").unwrap();
+    drop(s);
+    assert!(Service::start(dir.path()).state(&path).is_object());
+}

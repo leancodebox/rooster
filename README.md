@@ -47,7 +47,7 @@ make package-darwin
 - `cargo test --locked` 运行单元测试和服务集成测试。默认功能使用独立临时目录、随机回环端口及仓库中的前端资源和 Go 数据样本，无需安装 Go 或 Node.js。
 - `make test` 重建前端和 Release 服务，运行格式、编译、Clippy、Release 测试和前端 lint。
 - `make test-browser` 使用本机 Chrome 验证 Agent 文档复制、任务创建、执行和日志展示。已执行 `make test` 时可直接运行 `cd web && pnpm test`。
-- `cargo bench --locked --bench resources` 在 macOS 测量 Release 服务。可选的 Go 实机往返测试和各测量场景见[迁移验收记录](docs/migration-audit.md#复现测试和测量)。
+- `cargo bench --locked --bench resources` 在 macOS 测量 Release 服务。HTTP 迁移的对比数据及复现方法见 [Axum 评估](docs/http-migration.md)。可选的 Go 实机往返测试和各测量场景见[迁移验收记录](docs/migration-audit.md#复现测试和测量)。
 
 ## 运行环境
 

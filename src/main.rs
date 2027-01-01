@@ -6,40 +6,45 @@ mod limits;
 mod logs;
 mod schedule;
 mod store;
+use axum::{
+    Json,
+    body::{Body, to_bytes},
+    extract::{Request, State},
+    handler::Handler,
+    http::{StatusCode as Status, header},
+    response::{IntoResponse, Response},
+};
 use engine::{Engine, Result, Task};
 use serde_json::{Value, json};
 use std::{
     env,
     fs::File,
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread,
+    net::TcpListener,
+    sync::{Arc, Mutex, MutexGuard},
 };
-use tiny_http::{Header, Request, Response, Server};
+use tokio::{
+    io::AsyncReadExt,
+    signal::unix::{Signal, SignalKind, signal},
+    sync::{Notify, Semaphore},
+    task::spawn_blocking,
+};
+use tokio_util::io::ReaderStream;
 
-type Reply = tiny_http::ResponseBox;
-fn bytes(code: u16, mime: &str, data: Vec<u8>) -> Reply {
-    Response::from_data(data)
-        .with_status_code(code)
-        .with_header(Header::from_bytes("Content-Type", mime).unwrap())
-        .boxed()
+fn bytes(code: Status, mime: &'static str, data: impl Into<Body>) -> Response {
+    (code, [(header::CONTENT_TYPE, mime)], data.into()).into_response()
 }
-fn reply(code: u16, data: Value) -> Reply {
-    bytes(code, "application/json", data.to_string().into_bytes())
+fn reply(code: Status, data: Value) -> Response {
+    (code, Json(data)).into_response()
 }
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
-fn asset(url: &str) -> Result<Reply> {
+fn asset(url: &str) -> Result<Response> {
     let key = if url == "/" {
         "index.html"
     } else {
         url.trim_start_matches('/')
     };
     let Some(data) = embedded(key) else {
-        return Ok(bytes(404, "text/plain", vec![]));
+        return Ok(bytes(Status::NOT_FOUND, "text/plain", vec![]));
     };
     let path = std::path::Path::new(key);
     let mime = match path.extension().and_then(|s| s.to_str()) {
@@ -53,33 +58,36 @@ fn asset(url: &str) -> Result<Reply> {
     };
     if cfg!(feature = "sandbox") && key == "index.html" {
         let html=std::str::from_utf8(data)?.replace("<title>Rooster</title>","<title>Rooster · 测试空间</title>").replace("<body>","<body><div style='background:#fef3c7;color:#78350f;text-align:center;font:13px/24px system-ui'>测试空间 · 127.0.0.1:19191 · 独立数据库</div>");
-        return Ok(bytes(200, mime, html.into_bytes()));
+        return Ok(bytes(Status::OK, mime, html));
     }
-    Ok(bytes(200, mime, data.to_vec()))
+    Ok(bytes(Status::OK, mime, data))
 }
-fn attachment(r: Reply, name: &str) -> Reply {
+fn attachment(r: Response, name: &str) -> Response {
     let name: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || "-_.".contains(*c))
         .collect();
-    r.with_header(
-        Header::from_bytes(
-            "Content-Disposition",
-            format!("attachment; filename={name}"),
-        )
-        .unwrap(),
-    )
+    let disposition = format!("attachment; filename={name}");
+    ([(header::CONTENT_DISPOSITION, disposition)], r).into_response()
+}
+const TEXT: &str = "text/plain; charset=utf-8";
+const BINARY: &str = "application/octet-stream";
+fn download(file: File, mime: &'static str, name: &str) -> Result<Response> {
+    // Snapshot the length even when a running task keeps appending.
+    let len = file.metadata()?.len();
+    let stream = ReaderStream::new(tokio::fs::File::from_std(file).take(len));
+    let headers = [(header::CONTENT_LENGTH, len.to_string())];
+    let body = bytes(Status::OK, mime, Body::from_stream(stream));
+    Ok(attachment((headers, body).into_response(), name))
 }
 fn api(
     mut e: MutexGuard<'_, Engine>,
-    method: &str,
-    path: &str,
-    query: &str,
+    req: &axum::http::request::Parts,
     body: &[u8],
-) -> Result<Reply> {
-    let parts: Vec<_> = path.trim_matches('/').split('/').collect();
-    match (method, parts.as_slice()) {
-        ("GET", ["api", "health"]) => Ok(reply(200, json!({"status":"ok"}))),
+) -> Result<Response> {
+    let query = req.uri.query().unwrap_or_default();
+    let parts: Vec<_> = req.uri.path().trim_matches('/').split('/').collect();
+    match (req.method.as_str(), parts.as_slice()) {
         ("GET", ["api", "tasks"]) => {
             // Serialize one view at a time instead of cloning the entire JSON tree.
             let mut data = br#"{"tasks":["#.to_vec();
@@ -90,7 +98,7 @@ fn api(
                 serde_json::to_writer(&mut data, &e.view(task)?)?;
             }
             data.extend_from_slice(b"]}");
-            Ok(bytes(200, "application/json", data))
+            Ok(bytes(Status::OK, "application/json", data))
         }
         ("POST", ["api", "tasks"]) | ("PUT", ["api", "tasks", _]) => {
             let old = if parts.len() == 3 {
@@ -99,21 +107,27 @@ fn api(
                 None
             };
             let t = Task::parse(body, old)?;
-            let code = if old.is_some() { 200 } else { 201 };
+            let code = if old.is_some() {
+                Status::OK
+            } else {
+                Status::CREATED
+            };
             let key = t.id.clone();
             e.save(t)?;
             Ok(reply(code, json!(e.tasks[&key])))
         }
         ("DELETE", ["api", "tasks", key]) => {
             e.delete(key)?;
-            Ok(bytes(204, "text/plain", vec![]))
+            Ok(bytes(Status::NO_CONTENT, "text/plain", vec![]))
         }
         ("POST", ["api", "tasks", key, op @ ("enable" | "disable")]) => {
             let enabled = *op == "enable";
             e.enable(key, enabled)?;
-            Ok(reply(200, json!({"enabled":enabled})))
+            Ok(reply(Status::OK, json!({"enabled":enabled})))
         }
-        ("POST", ["api", "tasks", key, "executions"]) => Ok(reply(202, e.start(key, "manual")?)),
+        ("POST", ["api", "tasks", key, "executions"]) => {
+            Ok(reply(Status::ACCEPTED, e.start(key, "manual")?))
+        }
         ("GET", ["api", "tasks", key, "executions"]) => {
             let n = query
                 .split('&')
@@ -122,14 +136,14 @@ fn api(
                 .filter(|v| (1..=200).contains(v))
                 .unwrap_or(50);
             let rows = store::history(&e.db, key, n)?;
-            Ok(reply(200, json!({"executions":rows})))
+            Ok(reply(Status::OK, json!({"executions":rows})))
         }
         ("POST", ["api", "executions", uid, "stop"]) => {
             e.stop(uid)?;
-            Ok(reply(202, json!({"status":"stopping"})))
+            Ok(reply(Status::ACCEPTED, json!({"status":"stopping"})))
         }
         ("GET", ["api", "executions", uid, "logfiles"]) => {
-            Ok(reply(200, json!({"archives":e.log_files(uid)?})))
+            Ok(reply(Status::OK, json!({"archives":e.log_files(uid)?})))
         }
         ("GET", ["api", "executions", uid, "logs"]) => {
             let archive = query
@@ -139,43 +153,32 @@ fn api(
             let file = e.log(uid, archive)?;
             drop(e); // Inflate outside the scheduler lock.
             if query.split('&').any(|v| v == "download=1") {
-                return Ok(attachment(
-                    Response::from_file(file)
-                        .with_header(
-                            Header::from_bytes(
-                                "Content-Type",
-                                if archive.is_some() {
-                                    "application/octet-stream"
-                                } else {
-                                    "text/plain; charset=utf-8"
-                                },
-                            )
-                            .unwrap(),
-                        )
-                        .boxed(),
-                    &archive.map_or_else(|| format!("{uid}.log"), str::to_owned),
-                ));
+                return download(
+                    file,
+                    if archive.is_some() { BINARY } else { TEXT },
+                    archive.unwrap_or(&format!("{uid}.log")),
+                );
             }
             Ok(bytes(
-                200,
-                "text/plain; charset=utf-8",
+                Status::OK,
+                TEXT,
                 logs::tail(file, archive.is_some_and(|name| name.ends_with(".gz")))?,
             ))
         }
         ("GET", ["api", "skill"]) => Ok(bytes(
-            200,
+            Status::OK,
             "text/markdown; charset=utf-8",
-            include_bytes!("../docs/agent/SKILL.md").to_vec(),
+            include_bytes!("../docs/agent/SKILL.md").as_slice(),
         )),
         ("GET", ["api", "docs"]) => Ok(bytes(
-            200,
+            Status::OK,
             "text/markdown; charset=utf-8",
-            include_bytes!("../docs/agent/references/api.md").to_vec(),
+            include_bytes!("../docs/agent/references/api.md").as_slice(),
         )),
-        ("POST", ["api", "maintenance", "retention"]) => Ok(reply(200, e.retain(body)?)),
+        ("POST", ["api", "maintenance", "retention"]) => Ok(reply(Status::OK, e.retain(body)?)),
         ("GET", ["api", "export"]) => Ok(attachment(
             reply(
-                200,
+                Status::OK,
                 json!({"version":1,"exportedAt":chrono::Utc::now().to_rfc3339(),"tasks":e.ordered_tasks()}),
             ),
             "rooster-tasks.json",
@@ -198,55 +201,98 @@ fn api(
             })();
             let _ = std::fs::remove_file(path);
             std::fs::remove_dir(temp)?;
-            Ok(attachment(
-                Response::from_file(file?)
-                    .with_header(
-                        Header::from_bytes("Content-Type", "application/octet-stream").unwrap(),
-                    )
-                    .boxed(),
-                "rooster.db",
-            ))
+            download(file?, BINARY, "rooster.db")
         }
-        _ => Ok(reply(404, json!({"error":"unsupported endpoint"}))),
+        _ => Ok(reply(
+            Status::NOT_FOUND,
+            json!({"error":"unsupported endpoint"}),
+        )),
     }
 }
-fn handle(
-    req: &mut Request,
-    addr: &str,
-    engine: &Mutex<Engine>,
-    stop: &AtomicBool,
-) -> Result<Reply> {
-    let header = |name: &'static str| {
-        req.headers()
-            .iter()
-            .find(|h| h.field.equiv(name))
-            .map(|h| h.value.as_str())
+fn error(e: Box<dyn std::error::Error>) -> Response {
+    let msg = e.to_string();
+    let status = match msg.as_str() {
+        "already running" | "execution limit reached" => Status::CONFLICT,
+        "cannot change kind" | "unknown task" | "inactive execution" | "unknown archive" => {
+            Status::NOT_FOUND
+        }
+        _ if e
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            || matches!(
+                e.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::QueryReturnedNoRows)
+            ) =>
+        {
+            Status::NOT_FOUND
+        }
+        _ => Status::UNPROCESSABLE_ENTITY,
     };
-    if header("Host") != Some(addr)
-        || header("Origin").is_some_and(|v| v != format!("http://{addr}"))
-        || header("Sec-Fetch-Site") == Some("cross-site")
+    reply(status, json!({"error":msg}))
+}
+
+struct App {
+    addr: String,
+    engine: Mutex<Engine>,
+    wake: Notify,
+    requests: Arc<Semaphore>,
+}
+
+async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
+    let api_path = req.uri().path().starts_with("/api/");
+    let res = dispatch(app, req).await;
+    let security = [
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ];
+    if api_path {
+        (security, [(header::CACHE_CONTROL, "no-store")], res).into_response()
+    } else {
+        (security, res).into_response()
+    }
+}
+
+async fn dispatch(app: Arc<App>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let h = &parts.headers;
+    if h.get(header::HOST).is_none_or(|v| v != &app.addr)
+        || h.get(header::ORIGIN)
+            .is_some_and(|v| v != &format!("http://{}", app.addr))
+        || h.get("sec-fetch-site").is_some_and(|v| v == "cross-site")
     {
-        return Ok(reply(403, json!({"error":"local requests only"})));
+        return reply(Status::FORBIDDEN, json!({"error":"local requests only"}));
     }
-    let method = req.method().as_str().to_owned();
-    let url = req.url().to_owned();
-    let (path, query) = url.split_once('?').unwrap_or((&url, ""));
-    if method == "GET" && !path.starts_with("/api/") {
-        return asset(path);
+    let path = parts.uri.path();
+    if parts.method == "GET" && !path.starts_with("/api/") {
+        return asset(path).unwrap_or_else(error);
     }
-    let mut body = vec![];
-    const MAX_BODY: usize = 1 << 20;
-    req.as_reader()
-        .take((MAX_BODY + 1) as u64)
-        .read_to_end(&mut body)?;
-    if body.len() > MAX_BODY {
-        return Err("body exceeds 1 MiB".into());
+    // Limit buffered bodies and leave a blocking thread available for tick().
+    let Ok(permit) = app.requests.clone().acquire_owned().await else {
+        return error("shutting down".into());
+    };
+    let Ok(body) = to_bytes(body, 1 << 20).await else {
+        return error("body exceeds 1 MiB".into());
+    };
+    if parts.method == "GET"
+        && path.trim_end_matches('/') == "/api/health"
+        && !app.requests.is_closed()
+    {
+        return reply(Status::OK, json!({"status":"ok"}));
     }
-    let e = engine.lock().unwrap();
-    if stop.load(Ordering::Relaxed) {
-        return Err("shutting down".into());
-    }
-    api(e, &method, path, query, &body)
+    spawn_blocking(move || {
+        let _permit = permit;
+        let engine = app.engine.lock().unwrap();
+        if app.requests.is_closed() {
+            return error("shutting down".into());
+        }
+        let res = api(engine, &parts, &body);
+        if parts.method != "GET" {
+            app.wake.notify_one();
+        }
+        res.unwrap_or_else(error)
+    })
+    .await
+    .unwrap()
 }
 fn main() -> Result<()> {
     unsafe {
@@ -294,108 +340,73 @@ fn main() -> Result<()> {
         port.saturating_add(100)
     };
     let server = (port..=last)
-        .find_map(|p| Server::http(("127.0.0.1", p)).ok())
+        .find_map(|p| TcpListener::bind(("127.0.0.1", p)).ok())
         .ok_or("cannot bind loopback port")?;
-    let addr = server.server_addr().to_string();
-    let engine = Arc::new(Mutex::new(Engine::open(dir)?));
-    let stop = Arc::new(AtomicBool::new(false));
-    for sig in [libc::SIGINT, libc::SIGTERM] {
-        signal_hook::flag::register(sig, stop.clone())?;
-    }
+    server.set_nonblocking(true)?;
+    let addr = server.local_addr()?;
+    let app = Arc::new(App {
+        addr: addr.to_string(),
+        engine: Mutex::new(Engine::open(dir)?),
+        wake: Notify::new(),
+        requests: Arc::new(Semaphore::new(2)),
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(3)
+        // Keep the scheduler worker across the longest idle tick (30 seconds).
+        .thread_keep_alive(std::time::Duration::from_secs(60))
+        .build()?;
+    let guard = runtime.enter();
+    let listener = tokio::net::TcpListener::from_std(server)?;
+    let child = signal(SignalKind::child())?;
+    let mut term = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    drop(guard);
+    // Stop admitting API work even while tick() is waiting on SQLite.
+    let shutdown = app.clone();
+    runtime.spawn(async move {
+        tokio::select! {
+            _ = term.recv() => (),
+            _ = interrupt.recv() => (),
+        }
+        shutdown.requests.close();
+        shutdown.wake.notify_one();
+    });
     eprintln!("rooster ready http://{addr}");
+    let serve = move || -> Result<()> {
+        runtime.block_on(async move {
+            let handler = handle.with_state(app.clone()).into_make_service();
+            tokio::select! {
+                result = axum::serve(listener, handler) => Ok(result?),
+                result = schedule(app, child) => result,
+            }
+        })
+    };
     #[cfg(feature = "desktop")]
     {
-        let port = server.server_addr().to_ip().unwrap().port();
-        desktop::run(port, move || {
-            serve(server, addr, engine, stop).map_err(|err| err.to_string())
-        })?;
+        desktop::run(addr.port(), move || serve().map_err(|e| e.to_string()))?;
         Ok(())
     }
     #[cfg(not(feature = "desktop"))]
-    serve(server, addr, engine, stop)
+    serve()
 }
-fn serve(
-    server: Server,
-    addr: String,
-    engine: Arc<Mutex<Engine>>,
-    stop: Arc<AtomicBool>,
-) -> Result<()> {
-    let (mut reader, wake) = UnixStream::pair()?;
-    wake.set_nonblocking(true)?;
-    for sig in [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT] {
-        signal_hook::low_level::pipe::register(sig, wake.try_clone()?)?;
-    }
-    let server = Arc::new(server);
-    let mut workers = Vec::new();
-    for _ in 0..2 {
-        let server = server.clone();
-        let addr = addr.clone();
-        let mut notify = wake.try_clone()?;
-        let shared = engine.clone();
-        let flag = stop.clone();
-        let http = thread::spawn(move || {
-            for mut req in server.incoming_requests() {
-                let res = handle(&mut req, &addr, &shared, &flag).unwrap_or_else(|e| {
-                    let msg = e.to_string();
-                    let status = match msg.as_str() {
-                        "already running" | "execution limit reached" => 409,
-                        "cannot change kind" | "unknown task" | "inactive execution"
-                        | "unknown archive" => 404,
-                        _ if e
-                            .downcast_ref::<std::io::Error>()
-                            .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                            || matches!(
-                                e.downcast_ref::<rusqlite::Error>(),
-                                Some(rusqlite::Error::QueryReturnedNoRows)
-                            ) =>
-                        {
-                            404
-                        }
-                        _ => 422,
-                    };
-                    reply(status, json!({"error":msg}))
-                });
-                if req.method().as_str() != "GET" {
-                    // A full socket already has a pending wakeup.
-                    let _ = notify.write(&[1]);
-                }
-                let res = res
-                    .with_header(Header::from_bytes("X-Frame-Options", "DENY").unwrap())
-                    .with_header(Header::from_bytes("X-Content-Type-Options", "nosniff").unwrap());
-                let res = if req.url().starts_with("/api/") {
-                    res.with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
-                } else {
-                    res
-                };
-                let _ = req.respond(res);
-            }
-        });
-        workers.push(http);
-    }
+
+async fn schedule(app: Arc<App>, mut child: Signal) -> Result<()> {
     loop {
-        let shutdown =
-            stop.load(Ordering::Relaxed) || workers.iter().any(thread::JoinHandle::is_finished);
-        let delay = {
-            let mut e = engine.lock().unwrap();
-            if shutdown {
-                stop.store(true, Ordering::Relaxed);
-            }
-            if e.tick(shutdown)? {
-                break;
-            }
-            e.delay()
-        };
-        reader.set_read_timeout(Some(delay))?;
-        if let Err(err) = reader.read(&mut [0; 4096])
-            && !matches!(
-                err.kind(),
-                std::io::ErrorKind::TimedOut
-                    | std::io::ErrorKind::WouldBlock
-                    | std::io::ErrorKind::Interrupted
-            )
-        {
-            return Err(err.into());
+        let shared = app.clone();
+        let delay = spawn_blocking(move || {
+            let mut engine = shared.engine.lock().unwrap();
+            engine
+                .tick(shared.requests.is_closed())
+                .map(|done| (!done).then(|| engine.delay()))
+                .map_err(|e| e.to_string())
+        })
+        .await??;
+        let Some(delay) = delay else { return Ok(()) };
+        tokio::select! {
+            _ = child.recv() => (),
+            _ = app.wake.notified() => (),
+            _ = tokio::time::sleep(delay) => (),
         }
     }
-    Ok(())
 }

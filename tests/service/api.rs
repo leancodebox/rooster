@@ -204,3 +204,54 @@ fn live_go_round_trip() {
     assert_eq!(legacy.state(&path)["name"], "回退");
     check_contract(&legacy);
 }
+
+#[test]
+fn http_limits_fallback_and_response_headers() {
+    let dir = tempdir().unwrap();
+    let s = Service::start(dir.path());
+    assert_eq!(s.get("/api/health/?probe"), json!({"status":"ok"}));
+    assert_eq!(
+        s.json("POST", "/api/health", None, 404),
+        json!({"error":"unsupported endpoint"})
+    );
+    let body = |size: usize| Some(json!("x".repeat(size - 2)));
+    s.json("POST", "/api/missing", body(1 << 20), 404);
+    assert_eq!(
+        s.json("POST", "/api/missing", body((1 << 20) + 1), 422),
+        json!({"error":"body exceeds 1 MiB"})
+    );
+
+    let client: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .build()
+        .into();
+    for (path, status) in [
+        ("/", 200),
+        ("/missing", 404),
+        ("/api/missing", 404),
+        ("/api/export", 200),
+    ] {
+        let response = client
+            .get(format!("http://{}{path}", s.addr))
+            .call()
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let headers = response.headers();
+        assert_eq!(headers["x-frame-options"], "DENY");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        if path.starts_with("/api/") {
+            assert_eq!(headers["cache-control"], "no-store");
+            assert_eq!(headers["content-type"], "application/json");
+        } else {
+            assert!(!headers.contains_key("cache-control"));
+        }
+        if path == "/api/export" {
+            assert_eq!(
+                headers["content-disposition"],
+                "attachment; filename=rooster-tasks.json"
+            );
+        }
+    }
+}

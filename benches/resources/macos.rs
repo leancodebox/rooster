@@ -153,6 +153,40 @@ fn stress(s: &Service) {
     idle(s, "recovered", 4);
 }
 
+fn http(s: &Service) {
+    for (path, expected) in [
+        ("health", r#"{"status":"ok"}"#),
+        ("tasks", r#"{"tasks":[]}"#),
+    ] {
+        let url = format!("http://{}/api/{path}", s.addr);
+        for clients in [1, 8] {
+            let start = Instant::now();
+            report(s, &format!("{path}-{clients}"), || {
+                thread::scope(|scope| {
+                    for _ in 0..clients {
+                        scope.spawn(|| {
+                            let agent: ureq::Agent = ureq::Agent::config_builder()
+                                .proxy(None)
+                                .timeout_global(Some(Duration::from_secs(5)))
+                                .build()
+                                .into();
+                            for _ in 0..20000 / clients {
+                                let mut response = agent.get(&url).call().unwrap();
+                                assert_eq!(response.status(), 200);
+                                assert_eq!(
+                                    response.body_mut().read_to_vec().unwrap(),
+                                    expected.as_bytes()
+                                );
+                            }
+                        });
+                    }
+                })
+            });
+            println!("requests/s {:.0}", 20000. / start.elapsed().as_secs_f64());
+        }
+    }
+}
+
 pub fn measure() {
     let root = tempfile::tempdir().unwrap();
     let tray = env::var_os("TRAY").is_some();
@@ -175,7 +209,14 @@ pub fn measure() {
     }
     println!("stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds");
     thread::sleep(Duration::from_secs(1));
-    idle(&s, "idle", 6);
+    idle(
+        &s,
+        "idle",
+        env::var("IDLE_SECONDS").map_or(6, |v| v.parse().unwrap()),
+    );
+    if env::var_os("HTTP_BENCH").is_some() {
+        return http(&s);
+    }
     if tray {
         return;
     }

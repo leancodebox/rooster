@@ -43,6 +43,7 @@ pub fn wait_until(mut ready: impl FnMut() -> bool) {
 pub struct Service {
     child: Child,
     crashed: bool,
+    interrupted: bool,
     pub addr: SocketAddr,
     client: Agent,
 }
@@ -58,6 +59,7 @@ impl Service {
         let mut service = Self {
             child,
             crashed: false,
+            interrupted: false,
             addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             client: Agent::config_builder()
                 .proxy(None)
@@ -101,6 +103,12 @@ impl Service {
 
     pub fn pid(&self) -> u32 {
         self.child.id()
+    }
+
+    pub fn interrupt(&mut self) {
+        // The child is still ours and has not been reaped.
+        assert_eq!(unsafe { libc::kill(self.pid() as i32, libc::SIGINT) }, 0);
+        self.interrupted = true;
     }
 
     pub fn crash(mut self) {
@@ -199,7 +207,7 @@ pub fn execution(run: &Value) -> String {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        if self.child.try_wait().unwrap().is_some() {
+        if !self.interrupted && self.child.try_wait().unwrap().is_some() {
             assert!(
                 self.crashed || thread::panicking(),
                 "daemon exited unexpectedly"
@@ -207,8 +215,10 @@ impl Drop for Service {
             return;
         }
         // The child is still ours and has not been reaped.
-        unsafe {
-            libc::kill(self.pid() as i32, libc::SIGTERM);
+        if !self.interrupted {
+            unsafe {
+                libc::kill(self.pid() as i32, libc::SIGTERM);
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(8);
         while self.child.try_wait().unwrap().is_none() && Instant::now() < deadline {
