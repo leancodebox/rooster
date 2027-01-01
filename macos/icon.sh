@@ -2,7 +2,10 @@
 set -eu
 contents=$1
 mkdir -p "$contents/Resources"
-icons=$(mktemp -d target/icons.XXXXXX)/Rooster.iconset
+cp web/public/rooster.svg "$contents/Resources/Tray.svg"
+work=$(mktemp -d target/icons.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+icons="$work/Rooster.iconset"
 mkdir -p "$icons"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" web/public/rooster.png --out "$icons/icon_${size}x${size}.png" >/dev/null

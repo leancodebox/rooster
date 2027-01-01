@@ -12,17 +12,28 @@ static RoosterDesktop *desktop;
 
 @implementation RoosterDesktop
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
-    self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
-    self.item.button.image = [NSImage imageWithSystemSymbolName:@"waveform.path.ecg"
-                                      accessibilityDescription:@"Rooster"];
-    self.item.button.toolTip = NSBundle.mainBundle.infoDictionary[@"CFBundleDisplayName"];
-    if ([NSBundle.mainBundle.bundleIdentifier hasSuffix:@".sandbox"]) {
-        self.item.length = NSVariableStatusItemLength;
-        self.item.button.image = nil;
-        self.item.button.title = @"🐓 测试";
+    NSBundle *bundle = NSBundle.mainBundle;
+    BOOL sandbox = [bundle.bundleIdentifier hasSuffix:@".sandbox"];
+    NSURL *url = [bundle URLForResource:@"Tray" withExtension:@"svg"];
+    NSImage *logo = url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
+    self.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *button = self.item.button;
+    button.toolTip = bundle.infoDictionary[@"CFBundleDisplayName"] ?: @"Rooster";
+    button.accessibilityLabel = button.toolTip;
+    if (logo.isValid) {
+        logo.size = NSMakeSize(18, 18);
+        logo.template = NO;
+        button.image = logo;
+        button.imagePosition = sandbox ? NSImageLeft : NSImageOnly;
+        if (sandbox) button.title = @"测试";
+    } else {
+        button.title = sandbox ? @"🐓 测试" : @"🐓";
     }
     NSMenu *menu = [NSMenu new];
     [menu addItemWithTitle:@"打开控制台" action:@selector(openConsole:) keyEquivalent:@""].target = self;
+    [menu addItemWithTitle:[@"监听 " stringByAppendingString:self.console.absoluteString]
+                    action:nil keyEquivalent:@""];
+    [menu addItem:NSMenuItem.separatorItem];
     self.test = [menu addItemWithTitle:@"发送测试通知" action:@selector(testNotice:) keyEquivalent:@""];
     self.test.target = self;
     [menu addItem:NSMenuItem.separatorItem];
@@ -30,6 +41,10 @@ static RoosterDesktop *desktop;
     menu.delegate = self;
     self.item.menu = menu;
     [self refreshAuthorization];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender hasVisibleWindows:(BOOL)flag {
+    [self openConsole:nil];
+    return NO;
 }
 - (void)openConsole:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:self.console];
