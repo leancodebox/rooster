@@ -14,4 +14,5 @@ test: build
 	cargo clippy --locked --all-targets -- -D warnings
 	cargo test --locked
 	python3 tests/smoke.py
+	python3 -B tests/reliability.py
 	cd web && pnpm lint

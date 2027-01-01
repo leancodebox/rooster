@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Child, Command},
     thread,
@@ -31,7 +31,10 @@ fn archives(p: &Path) -> io::Result<Vec<PathBuf>> {
         let e = entry?;
         let name = e.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with(&prefix) && name.ends_with(".log.gz") && e.file_type()?.is_file() {
+        if name.starts_with(&prefix)
+            && (name.ends_with(".log.gz") || name.ends_with(".log"))
+            && e.file_type()?.is_file()
+        {
             files.push(e.path())
         }
     }
@@ -62,10 +65,49 @@ fn rotate(p: &Path) -> io::Result<File> {
     }
     Ok(file)
 }
-fn pump(mut pipe: io::PipeReader, mut file: File, p: PathBuf) -> io::Result<()> {
+pub struct Writer {
+    handle: thread::JoinHandle<io::Result<()>>,
+    // Closing this end cancels a read even if a detached descendant kept stdout open.
+    cancel: Option<io::PipeWriter>,
+}
+impl Writer {
+    pub fn is_finished(&self) -> bool {
+        self.handle.is_finished()
+    }
+    pub fn cancel(&mut self) {
+        self.cancel.take();
+    }
+    pub fn finish(self) -> io::Result<()> {
+        self.handle
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("log writer panicked")))
+    }
+}
+fn pump(
+    mut pipe: io::PipeReader,
+    cancel: io::PipeReader,
+    mut file: File,
+    p: PathBuf,
+) -> io::Result<()> {
+    let mut inputs = [pipe.as_raw_fd(), cancel.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
     let mut written = 0;
     let mut buf = [0; 32768];
     loop {
+        // Both descriptors remain owned by this thread throughout poll.
+        if unsafe { libc::poll(inputs.as_mut_ptr(), inputs.len() as _, -1) } < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if inputs[1].revents != 0 {
+            return Err(io::Error::other("log pipe still open"));
+        }
         let n = pipe.read(&mut buf)?;
         if n == 0 {
             return Ok(());
@@ -78,17 +120,20 @@ fn pump(mut pipe: io::PipeReader, mut file: File, p: PathBuf) -> io::Result<()> 
         written += n;
     }
 }
-pub fn spawn(mut cmd: Command, p: PathBuf) -> io::Result<Child> {
+pub fn spawn(mut cmd: Command, p: PathBuf) -> io::Result<(Child, Writer)> {
     fs::create_dir_all(p.parent().unwrap())?;
     let file = File::create_new(&p)?;
     let (reader, writer) = io::pipe()?;
     cmd.stdout(writer.try_clone()?).stderr(writer);
-    thread::Builder::new().spawn(move || {
-        if let Err(err) = pump(reader, file, p) {
-            eprintln!("log writer: {err}")
-        }
-    })?;
-    cmd.spawn()
+    let (stop, cancel) = io::pipe()?;
+    let handle = thread::Builder::new().spawn(move || pump(reader, stop, file, p))?;
+    Ok((
+        cmd.spawn()?,
+        Writer {
+            handle,
+            cancel: Some(cancel),
+        },
+    ))
 }
 fn open(p: &Path) -> io::Result<File> {
     let f = File::options()
@@ -104,11 +149,26 @@ pub fn tail(mut f: File, gzip: bool) -> Result<Vec<u8>> {
     let mut data = vec![];
     if gzip {
         const MAX: u64 = 32 * 1024 * 1024;
-        GzDecoder::new(f).take(MAX + 1).read_to_end(&mut data)?;
-        if data.len() as u64 > MAX {
-            return Err("archive too large".into());
+        // A circular buffer keeps the tail even when a full archive is read.
+        let mut reader = GzDecoder::new(f).take(MAX + 1);
+        data.resize(65536, 0);
+        let mut total = 0;
+        loop {
+            let n = reader.read(&mut data[total % 65536..])?;
+            if n == 0 {
+                break;
+            }
+            total += n;
+            if total as u64 > MAX {
+                return Err("archive too large".into());
+            }
         }
-        Ok(data.split_off(data.len().saturating_sub(65536)))
+        if total < data.len() {
+            data.truncate(total);
+        } else {
+            data.rotate_left(total % 65536);
+        }
+        Ok(data)
     } else {
         let len = f.metadata()?.len();
         f.seek(SeekFrom::Start(len.saturating_sub(65536)))?;
@@ -127,7 +187,18 @@ impl Engine {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let p = self.log_path(&task, id)?;
-        if p != Path::new(&stored) {
+        // Go kept the supplied root (e.g. /var on macOS). Only accept
+        // aliases of that root, never follow a stored log file or subdirectory.
+        let stored = Path::new(&stored);
+        if p != stored
+            && !(stored.ends_with(p.strip_prefix(&self.dir)?)
+                && stored
+                    .ancestors()
+                    .nth(3)
+                    .and_then(|d| d.canonicalize().ok())
+                    .as_ref()
+                    == Some(&self.dir))
+        {
             return Err("external log path".into());
         }
         Ok(p)
@@ -152,6 +223,9 @@ impl Engine {
             return Err("unsafe log file".into());
         }
         if p.try_exists()? {
+            if !p.is_file() {
+                return Err("invalid log".into());
+            }
             files.push(p)
         }
         let mut bytes = 0;
@@ -198,4 +272,23 @@ impl Engine {
             json!({"dryRun":dry,"candidates":count,"deleted":deleted,"files":files,"bytes":bytes,"errors":errors}),
         )
     }
+}
+
+#[test]
+fn archive_tail_preserves_order_and_limit() {
+    let path = std::env::temp_dir().join(format!("rooster-{}.gz", Uuid::new_v4()));
+    let mut writer = GzEncoder::new(File::create_new(&path).unwrap(), Compression::fast());
+    let data: Vec<u8> = (0..190001).map(|i| (i % 251) as u8).collect();
+    writer.write_all(&data).unwrap();
+    writer.finish().unwrap();
+    assert_eq!(
+        tail(open(&path).unwrap(), true).unwrap(),
+        &data[data.len() - 65536..]
+    );
+    fs::remove_file(&path).unwrap();
+    let mut writer = GzEncoder::new(File::create_new(&path).unwrap(), Compression::fast());
+    io::copy(&mut io::repeat(0).take(32 * 1024 * 1024 + 1), &mut writer).unwrap();
+    writer.finish().unwrap();
+    assert!(tail(open(&path).unwrap(), true).is_err());
+    fs::remove_file(path).unwrap();
 }

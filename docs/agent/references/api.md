@@ -5,7 +5,10 @@
 Base URL: the running Rooster server, normally `http://127.0.0.1:9090`.
 `ROOSTER_LISTEN` chooses the preferred bind address; an occupied port causes
 Rooster to try the next 100 ports. Use the actual address from its startup logs.
-The server binds to loopback by default and has no authentication layer.
+Only IPv4 loopback is supported. Use the exact address from the startup log.
+Host must match the listener, and browser requests must be same-origin.
+There is no authentication. Any local client can read secrets and run commands.
+JSON bodies are limited to 1 MiB.
 
 All paths below are relative to that base URL. JSON requests use
 `Content-Type: application/json`. Field names are case-sensitive camelCase.
@@ -129,9 +132,7 @@ execution can be restarted by its supervisor.
 
 Task responses additionally contain `id`, `createdAt`, and `updatedAt`.
 Create generates the ID and timestamps. PUT uses the path ID and retains the
-stored creation timestamp, though its response echoes the supplied `createdAt`
-(or the zero timestamp if omitted). Read the task list for stored timestamps;
-omit server-owned fields in new requests.
+stored creation timestamp. Omit server-owned fields in new requests.
 TaskView adds `runtime` and, for scheduled tasks, `nextRuns` (up to five upcoming
 timestamps). `runtime` has `state` and optional `executionId` and `pid`.
 States include `idle`, `starting`, `running`, `stopping`, `backoff`, and `failed`.
@@ -144,6 +145,12 @@ deleted (422). Preserve `kind` on PUT; changing it currently returns 404.
 Disabling a scheduled task removes future triggers without stopping current
 runs. Disabling a resident supervisor requests stop of its managed executions;
 manually started executions may still need explicit stop.
+
+After a manager crash, a previous supervisor process group may still exist.
+While its existence is detected, the task reports `stopping` with an error
+and rejects new launches. Rooster cannot adopt or stop this group by PID.
+Once the group disappears the interrupted execution becomes failed, and
+supervision resumes if enabled.
 
 ## Execution response
 

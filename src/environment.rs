@@ -52,10 +52,15 @@ fn login() -> Result<Snapshot> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()?;
-    let mut pipe = child.stdout.take().unwrap();
+    let pipe = child.stdout.take().unwrap();
     let read = thread::spawn(move || {
         let mut buf = vec![];
-        pipe.read_to_end(&mut buf).map(|_| buf)
+        const MAX: u64 = 4 * 1024 * 1024;
+        pipe.take(MAX + 1).read_to_end(&mut buf)?;
+        if buf.len() as u64 > MAX {
+            return Err(std::io::Error::other("login environment too large"));
+        }
+        Ok(buf)
     });
     let start = Instant::now();
     loop {

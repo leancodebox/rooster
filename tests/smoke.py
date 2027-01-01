@@ -16,11 +16,11 @@ http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 @contextmanager
-def daemon(binary, directory, **settings):
-    env = dict(os.environ, SHELL="/bin/sh",
+def daemon(binary, directory, *, expected_exit=0, **settings):
+    env = dict(HOME=directory, PATH="/usr/bin:/bin:/usr/sbin:/sbin", SHELL="/bin/sh",
                ROOSTER_DATA_DIR=directory, ROOSTER_LISTEN="127.0.0.1:0")
     env.update(settings)
-    proc = subprocess.Popen([binary], env=env, stderr=subprocess.PIPE)
+    proc = subprocess.Popen([binary], cwd=directory, env=env, stderr=subprocess.PIPE)
 
     def call(path, method="GET", data=None):
         assert proc.poll() is None
@@ -56,11 +56,15 @@ def daemon(binary, directory, **settings):
             raise RuntimeError("startup timeout")
         assert str(proc.pid) in subprocess.check_output(
             ["lsof", "-nP", "-a", "-p", str(proc.pid), f"-iTCP:{port}", "-sTCP:LISTEN"], text=True)
+        call.addr = addr
         yield proc.pid, call
     finally:
         if proc.poll() is None:
-            proc.terminate()
-        if proc.wait(timeout=8):
+            if expected_exit == 0:
+                proc.terminate()
+            else:
+                proc.kill()
+        if proc.wait(timeout=8) != expected_exit:
             print(proc.stderr.read().decode(), file=sys.stderr)
             raise RuntimeError("daemon failed")
 

@@ -1,10 +1,19 @@
 use crate::engine::{Result, Task};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, params};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};
 use uuid::Uuid;
 
 pub fn initialize(db: &mut Connection) -> Result<()> {
+    if db.table_exists(None, "schema_migrations")?
+        && db.query_row(
+            "SELECT coalesce(max(version),0) FROM schema_migrations",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? > 2
+    {
+        return Err("unsupported database version".into());
+    }
     db.execute_batch(include_str!("schema.sql"))?;
     let tx = db.transaction()?;
     if !tx
@@ -46,7 +55,7 @@ pub fn save(db: &Connection, t: &Task) -> Result<()> {
 pub fn record(db: &Connection, v: &Value) -> Result<()> {
     db.execute("INSERT INTO executions(id,task_id,trigger,status,pid,started_at,finished_at,exit_code,error,log_path,created_at)
  VALUES(json_extract(?1,'$.id'),json_extract(?1,'$.taskId'),json_extract(?1,'$.trigger'),json_extract(?1,'$.status'),coalesce(json_extract(?1,'$.pid'),0),json_extract(?1,'$.startedAt'),json_extract(?1,'$.finishedAt'),json_extract(?1,'$.exitCode'),coalesce(json_extract(?1,'$.error'),''),json_extract(?1,'$.logPath'),json_extract(?1,'$.createdAt'))
- ON CONFLICT(id) DO UPDATE SET status=excluded.status,finished_at=excluded.finished_at,exit_code=excluded.exit_code,error=excluded.error",[v.to_string()])?;
+ ON CONFLICT(id) DO UPDATE SET status=excluded.status,pid=excluded.pid,started_at=excluded.started_at,finished_at=excluded.finished_at,exit_code=excluded.exit_code,error=excluded.error",[v.to_string()])?;
     Ok(())
 }
 pub fn history(db: &Connection, key: &str, n: i64) -> Result<Vec<Value>> {
@@ -54,35 +63,77 @@ pub fn history(db: &Connection, key: &str, n: i64) -> Result<Vec<Value>> {
     let mut rows = vec![];
     for row in stmt.query_map(params![key, n], |r| r.get::<_, String>(0))? {
         let mut v: Value = serde_json::from_str(&row?)?;
-        v.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        v.as_object_mut()
+            .unwrap()
+            .retain(|k, v| !v.is_null() && !(k == "pid" && v == 0) && !(k == "error" && v == ""));
         rows.push(v);
     }
     Ok(rows)
 }
 pub fn restore(src: &Path, dest: &Path) -> Result<()> {
-    let source = Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    if source.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
-        || source.prepare("PRAGMA foreign_key_check")?.exists([])?
-    {
-        return Err("invalid backup".into());
+    let src = src.canonicalize()?;
+    if !src.metadata()?.is_file() {
+        return Err("backup must be a regular file".into());
     }
-    tasks(&source)?;
+    let mut wal = src.as_os_str().to_owned();
+    wal.push("-wal");
+    if Path::new(&wal).try_exists()? && fs::metadata(wal)?.len() > 0 {
+        return Err("source has a WAL; download a consistent snapshot first".into());
+    }
+    let mut source = fs::File::open(src)?;
     fs::create_dir(dest)?;
+    // Never expose an enabled snapshot as rooster.db, even on interruption.
+    let stage = dest.join(".restore.db");
+    let lock_path = dest.join("rooster.lock");
+    let lock = fs::File::create_new(&lock_path)?;
+    lock.try_lock()?;
     let result = (|| -> Result<()> {
         let root = dest.canonicalize()?;
-        let path = root.join("rooster.db");
-        source.execute("VACUUM INTO ?", [path.to_str().ok_or("invalid path")?])?;
-        let db = Connection::open(path)?;
-        db.execute("UPDATE tasks SET enabled=0", [])?;
-        interrupted(&db)?;
-        db.execute(
+        let path = root.join(".restore.db");
+        {
+            let mut file = fs::File::create_new(&path)?;
+            std::io::copy(&mut source, &mut file)?;
+            file.sync_all()?;
+        }
+        let mut db = Connection::open(&path)?;
+        if db.query_row("SELECT max(version) FROM schema_migrations", [], |r| {
+            r.get::<_, i64>(0)
+        })? != 2
+            || db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok"
+            || db.prepare("PRAGMA foreign_key_check")?.exists([])?
+            || db
+                .prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger'")?
+                .exists([])?
+        {
+            return Err("invalid or unsupported backup".into());
+        }
+        tasks(&db)?;
+        history(&db, "", 0)?;
+        {
+            let mut ids = db.prepare("SELECT id,task_id FROM executions")?;
+            let mut rows = ids.query([])?;
+            while let Some(row) = rows.next()? {
+                for column in 0..2 {
+                    Uuid::parse_str(row.get_ref(column)?.as_str()?)?;
+                }
+            }
+        }
+        let tx = db.transaction()?;
+        tx.execute("UPDATE tasks SET enabled=0", [])?;
+        interrupted(&tx)?;
+        tx.execute(
             "UPDATE executions SET log_path=? || '/' || task_id || '/' || id || '.log'",
             [root.join("logs").to_str().ok_or("invalid path")?],
         )?;
+        tx.commit()?;
+        db.close().map_err(|(_, e)| e)?;
+        // Atomic no-replace publication if a concurrent start created rooster.db.
+        fs::hard_link(&path, root.join("rooster.db"))?;
         Ok(())
     })();
+    let _ = fs::remove_file(stage);
     if result.is_err() {
-        let _ = fs::remove_file(dest.join("rooster.db"));
+        let _ = fs::remove_file(lock_path);
         let _ = fs::remove_dir(dest);
     }
     result
