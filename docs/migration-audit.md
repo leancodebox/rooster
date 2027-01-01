@@ -6,7 +6,7 @@
 
 ## 逐项对照
 
-证据代号对应仓库内文件。S 为 [smoke.py](../tests/smoke.py)，R 为 [reliability.py](../tests/reliability.py)，D 为 [migration.py](../tests/migration.py)，B 为 [browser.mjs](../tests/browser.mjs)，P 为 [measure.py](../tests/measure.py)。D 在真实旧服务生成的数据库和备份上执行，另有 v1 结构样本。测试不含用户的实际任务或凭据。
+表中代号沿用审计时的检查分类，原脚本可在 `e092886` 查看。S 为冒烟检查，R 为可靠性检查，现由 [Cargo 集成测试](../tests/service/) 执行。D 为 Go 差分，现有[接口契约及实机往返](../tests/service/api.rs)和[历史数据库测试](../tests/service/storage.rs)。B 为[浏览器测试](../web/tests/browser.test.ts)，P 为[资源测量](../benches/resources/)。历史测量值保留原始口径。
 
 | Go 基准 | Rust 对应 | 验证与结论 |
 |---|---|---|
@@ -87,19 +87,46 @@ macOS 27.2.1 ARM64，Rust 1.101.0，Go 1.27.4，Node 24.13.1，pnpm 12.8.1。Rus
 - R 以 12 个客户端分别提交 24 个启动请求，skip 仅 1 个成功，parallel 在单任务限额下仅 2 个成功。验证端口冲突、跨站 Origin、Host、Sec-Fetch-Site 拒绝、私有数据库权限、非空 WAL、触发器模拟写拒绝、异常 ID、组长退出、TERM 忽略、自动停用与崩溃重启。测试包实测 19191 冲突拒绝、环境覆盖隔离、测试页标识和正常终止。
 - 原始测量见 [migration-measurements.txt](migration-measurements.txt)。每行最后五项是本采样段的 package idle 唤醒、中断唤醒、上下文切换、CPU 百分比和秒数。目录里不保存数据库、日志内容或用户环境。
 
-从仓库根目录复现差分和测量，先确保已安装前端依赖。浏览器检查另需可解析的 playwright-core 和 Chrome，未把它们加入产品依赖。
+## 复现测试和测量
+
+从仓库根目录运行。默认 Cargo 测试从 [Go 备份 SQL](../tests/fixtures/go-v2.sql) 重建旧库，并与同期创建接口的 JSON 比较。样本来自空目录启动的 `96c86ae`，仅将备份中临时路径替换为占位符，保留 JSON 的 SQLite BLOB 类型。实机往返另需 Go 和该提交的 Git 历史。浏览器检查需要本机 Chrome 及已安装的前端开发依赖。
 
 ```sh
 make test
+cd web && pnpm test && cd ..
+# 可选，检查两个版本的锁、API 契约和 Go → Rust → Go 回退
 work=$(mktemp -d)
 git archive 96c86ae | tar -x -C "$work"
 (cd "$work" && go build -o roosterd ./cmd/roosterd)
-python3 tests/migration.py "$work/roosterd" target/release/rooster
-node tests/browser.mjs
-CLEAN_TASKS=1 python3 tests/measure.py target/release/rooster
-WORKERS=1 python3 tests/measure.py target/release/rooster
-python3 tests/measure.py target/release/rooster 12
+ROOSTER_GO_BINARY="$work/roosterd" cargo test --locked --test service live_go_round_trip -- --ignored
+
+# 以下使用 macOS libproc。SOAK 指 10 秒采样区间的数量。
+START_ONLY=1 cargo bench --locked --bench resources
+CLEAN_TASKS=1 cargo bench --locked --bench resources
+WORKERS=1 cargo bench --locked --bench resources
+SOAK=12 cargo bench --locked --bench resources
+make package-darwin
+TRAY=1 cargo bench --locked --bench resources
 ```
+
+默认场景执行 3 批各 50 个短命令，写入 90 MB 日志并预览归档，再补足至 10、100、1000 个任务。CLEAN_TASKS 只创建年度调度任务。WORKERS 单列 10 个子进程的 RSS。TRAY 测量打包应用和内嵌服务合计。ready 从启动到首次健康响应，包含客户端开销。RSS 和 footprint 为阶段末 KiB，pkg、interrupt 和 ctx 为阶段增量，CPU 百分比按单核计算。
+
+### Cargo 测试迁移后的独立复测
+
+macOS 27.2.1 arm64，rustc 1.101.0，Release。以下是新测量工具的一轮短采样，和上文历史审计分开记录。无头服务可执行文件为 3,593,776 字节。
+
+| 场景 | RSS KiB | footprint KiB | 线程 | 文件描述符 |
+|---|---:|---:|---:|---:|
+| 空库空闲 6 秒 | 8208 | 3488 | 8 | 15 |
+| 纯调度 10 条 | 8640 | 3840 | 8 | 15 |
+| 纯调度 100 条 | 8864 | 4048 | 8 | 15 |
+| 纯调度 1000 条 | 10608 | 5568 | 8 | 15 |
+| 短命令及日志负载后补足 1000 条 | 11648 | 6496 | 8 | 15 |
+| 运行 10 个 sleep 时的服务 | 9104 | 4368 | 18 | 55 |
+| 停止 10 个 sleep 后 | 8736 | 4000 | 8 | 15 |
+| 菜单栏应用含服务，空库空闲 6 秒 | 78432 | 13088 | 12 | 15 |
+
+10 个 sleep 的 RSS 合计 9744 KiB，未计入服务。空库无头服务采样期间 CPU 显示 0.000%，pkg 和 interrupt 均为 0。菜单栏应用分别为 0.027%、1 和 4。短时回收结果不能证明长期无泄漏。
 
 ## 剩余风险和切换条件
 

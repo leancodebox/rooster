@@ -40,7 +40,14 @@ make test
 make package-darwin
 ```
 
-`make test` 使用 Python 3 和 lsof 检查临时实例。桌面应用默认本地临时签名，可通过 `ROOSTER_SIGN_IDENTITY` 指定签名身份。点击菜单栏的橙色心电图标可打开控制台、查看实际监听地址或发送测试通知。应用运行期间，如果菜单栏空间不足，可在 Finder 中再次双击同一个应用打开控制台。任务失败通知可能显示任务名称。
+桌面应用默认本地临时签名，可通过 `ROOSTER_SIGN_IDENTITY` 指定签名身份。点击菜单栏的橙色心电图标可打开控制台、查看实际监听地址或发送测试通知。应用运行期间，如果菜单栏空间不足，可在 Finder 中再次双击同一个应用打开控制台。任务失败通知可能显示任务名称。
+
+## 测试
+
+- `cargo test --locked` 运行单元测试和服务集成测试。默认功能使用独立临时目录、随机回环端口及仓库中的前端资源和 Go 数据样本，无需安装 Go 或 Node.js。
+- `make test` 重建前端和 Release 服务，运行格式、编译、Clippy、Release 测试和前端 lint。
+- `make test-browser` 使用本机 Chrome 验证 Agent 文档复制、任务创建、执行和日志展示。已执行 `make test` 时可直接运行 `cd web && pnpm test`。
+- `cargo bench --locked --bench resources` 在 macOS 测量 Release 服务。可选的 Go 实机往返测试和各测量场景见[迁移验收记录](docs/migration-audit.md#复现测试和测量)。
 
 ## 运行环境
 

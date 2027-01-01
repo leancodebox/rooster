@@ -1,4 +1,4 @@
-.PHONY: build package-darwin test web
+.PHONY: build package-darwin test test-browser web
 
 web:
 	cd web && pnpm build
@@ -11,8 +11,10 @@ package-darwin: web
 
 test: build
 	cargo fmt --check
+	cargo check --locked
 	cargo clippy --locked --all-targets -- -D warnings
-	cargo test --locked
-	python3 tests/smoke.py
-	python3 -B tests/reliability.py
+	cargo test --locked --release
 	cd web && pnpm lint
+
+test-browser: web
+	cd web && pnpm test

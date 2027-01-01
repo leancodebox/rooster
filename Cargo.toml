@@ -24,3 +24,14 @@ opt-level = "s"
 [features]
 desktop = []
 sandbox = ["desktop"]
+
+[dev-dependencies]
+tempfile = { version = "3", default-features = false }
+ureq = { version = "3", default-features = false }
+
+[[bench]]
+name = "resources"
+harness = false
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+mach2 = "0.8.1"
