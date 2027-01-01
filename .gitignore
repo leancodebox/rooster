@@ -7,3 +7,6 @@ web/dist/
 *.db-wal
 coverage.out
 /Rooster.app/
+/target/
+
+/.local-test/

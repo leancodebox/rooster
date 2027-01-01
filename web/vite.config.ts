@@ -8,12 +8,31 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
     chunkSizeWarningLimit: 1000,
-    outDir: "../internal/httpapi/webdist",
+    outDir: "../webdist",
     emptyOutDir: true,
   },
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:9090",
+      "/api": {
+        target: process.env.ROOSTER_DEV_URL || "http://127.0.0.1:9090",
+        changeOrigin: true,
+        configure(proxy) {
+          proxy.on("proxyReq", (outgoing, incoming) => {
+            // Only translate same-origin requests from the local dev server.
+            const { origin, host } = incoming.headers
+            if (
+              origin &&
+              origin === `http://${host}` &&
+              /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host ?? "")
+            ) {
+              outgoing.setHeader(
+                "origin",
+                `http://${outgoing.getHeader("host")}`
+              )
+            }
+          })
+        },
+      },
     },
   },
   resolve: {

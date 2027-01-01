@@ -1,49 +1,8 @@
-# Rooster v2 architecture
+# Rooster 运行结构
 
-Rooster is a local task supervisor. The product has four core workflows:
-
-1. Define and edit a task.
-2. Enable a resident task or a scheduled task.
-3. Run and stop executions without leaving child processes behind.
-4. Inspect current state, execution history, and logs.
-
-## Domain model
-
-- `Task` is durable user intent. It never contains locks, process handles, or cron IDs.
-- `Execution` is one attempt to run a task. It owns status, PID, timestamps, exit data, and log path.
-- `RuntimeState` is ephemeral process state derived from the active execution.
-- `Supervisor` reconciles enabled resident tasks with the processes that should exist.
-- `Scheduler` turns enabled schedules into execution requests.
-- `Runner` owns exactly one child process from start through `Wait`.
-- `Store` persists tasks and execution records transactionally.
-
-`Task.Enabled` means the user wants automation active. It is deliberately separate from
-the current execution state.
-
-## Process lifecycle
-
-Every successfully started process has exactly one goroutine that calls `Wait`. Stopping
-an execution signals the complete process group/tree, waits for a grace period, and then
-forces termination if required. The wait goroutine remains responsible for reaping the
-direct child. Rooster shutdown first disables new dispatch, stops the scheduler, requests
-all active executions to stop, and waits for every runner goroutine.
-
-## Storage
-
-SQLite stores task definitions and execution metadata. Task logs remain append-only files.
-Schema changes use ordered migrations recorded in `schema_migrations`. A corrupt legacy
-JSON file is never overwritten; legacy import will be an explicit operation.
-
-## Packages
-
-```text
-cmd/roosterd            composition root and signals
-internal/domain         durable model and validation
-internal/store          persistence contracts
-internal/store/sqlite   SQLite implementation and migrations
-internal/runner         environment, command, and process lifecycle
-internal/engine         scheduling and supervision
-internal/httpapi        REST API and embedded web application
-web                     React + Vite + shadcn dashboard
-```
-
+- `src/main.rs` 处理启动参数、回环 HTTP 服务、嵌入式控制台和退出信号。
+- `src/engine.rs` 管理任务、执行进程组、停止与重试。HTTP 操作与调度循环共享一个互斥锁，调度间隔为 200 毫秒。
+- `src/environment.rs` 加载登录环境，`src/limits.rs` 解析并发和超时设置，`src/schedule.rs` 计算下次触发时间。
+- `src/schema.sql` 和 `src/store.rs` 维护 SQLite 结构、执行历史与离线恢复。启动时先获取目录锁，再打开数据库。恢复只写新目录。
+- `src/logs.rs` 通过管道合并标准输出与错误输出，每个执行独立写入日志。日志读取和清理按任务与执行 UUID 核对路径。
+- `web/` 构建到 `webdist/`，`build.rs` 将其嵌入二进制。桌面构建还会链接 `macos/Desktop.m`，主线程处理菜单栏和通知，后台线程运行调度器。

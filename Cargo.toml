@@ -1,0 +1,26 @@
+[package]
+name = "rooster"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tiny_http = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+libc = "0.2"
+signal-hook = "0.3"
+rusqlite = "0.37"
+cron = "0.15"
+flate2 = "1.2.0"
+humantime = "2.4.0"
+chrono-tz = "0.10.4"
+
+[profile.release]
+strip = true
+opt-level = "s"
+
+[features]
+desktop = []
+sandbox = ["desktop"]

@@ -1,20 +1,17 @@
-.PHONY: build install-desktop package-darwin test web
+.PHONY: build package-darwin test web
 
 web:
 	cd web && pnpm build
 
 build: web
-	go build ./cmd/roosterd
-	go build ./cmd/rooster
+	cargo build --locked --release
 
 package-darwin: web
-	fyne package --source-dir ./cmd/rooster --target darwin --name Rooster --icon $(CURDIR)/web/public/rooster.png --app-id com.leancodebox.rooster --app-version 0.1.0 --app-build 1
-	/usr/libexec/PlistBuddy -c "Delete :LSUIElement" Rooster.app/Contents/Info.plist >/dev/null 2>&1 || true
-	/usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" Rooster.app/Contents/Info.plist
+	./macos/package.sh
 
-install-desktop:
-	./build-macos.sh
-
-test: web
-	go test ./...
+test: build
+	cargo fmt --check
+	cargo clippy --locked --all-targets -- -D warnings
+	cargo test --locked
+	python3 tests/smoke.py
 	cd web && pnpm lint
