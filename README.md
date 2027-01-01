@@ -1,6 +1,34 @@
 # Rooster
 
-本地常驻进程和定时任务管理器。Rust 后端提供 SQLite 持久化、进程组管理和 HTTP API，React 控制台嵌入可执行文件。macOS 菜单栏版使用 AppKit 和系统通知。
+Rooster 是本地常驻进程和定时任务管理器。你可以在浏览器中创建任务、查看运行状态和日志、停止进程组，或通过 [HTTP API](docs/agent/references/api.md) 自动化这些操作。任务配置和执行历史保存在 SQLite 中，React 控制台随 Rust 可执行文件一起分发。macOS 另提供菜单栏应用和系统通知。
+
+## 快速开始
+
+需要 Unix 环境、Rust 1.89+ 和系统 SQLite 3.38+。仓库已包含预构建的控制台，直接构建服务无需安装 Node.js。
+
+以下命令使用独立的空数据目录和随机回环端口，不会启动原数据目录中已启用的任务。
+
+```sh
+cargo build --release --locked
+data_dir="$(mktemp -d)" &&
+echo "$data_dir" &&
+ROOSTER_DATA_DIR="$data_dir" ROOSTER_LISTEN=127.0.0.1:0 target/release/rooster
+```
+
+打开终端中 `rooster ready` 后的地址即可使用控制台。按 Ctrl+C 退出并停止受管进程。再次使用同一个数据目录可保留任务、执行历史和日志。默认数据目录和端口见[运行环境](#运行环境)。
+
+**仅限本机使用。** 服务只监听 IPv4 回环地址。API 无身份认证，本机用户可通过接口以服务进程的身份执行命令。请勿将端口暴露到外网。
+
+## macOS 菜单栏应用
+
+打包需要 Xcode Command Line Tools、Node.js 24 和 pnpm 10。以下命令重建前端并生成 `target/Rooster.app`，不会替换已安装的应用。首次试用可先使用[独立测试空间](#独立测试空间)。已有实例请先阅读[切换说明](#从旧版切换)。
+
+```sh
+(cd web && pnpm install --frozen-lockfile)
+make package-darwin
+```
+
+桌面应用默认本地临时签名，可通过 `ROOSTER_SIGN_IDENTITY` 指定签名身份。点击菜单栏的橙色心电图标可打开控制台、查看实际监听地址或发送测试通知。应用运行期间，如果菜单栏空间不足，可在 Finder 中再次双击同一个应用打开控制台。任务失败通知可能显示任务名称。
 
 ## 独立测试空间
 
@@ -24,31 +52,6 @@ cargo run --release --locked -- restore /path/to/backup.db /path/to/new-director
 ROOSTER_DATA_DIR=/path/to/new-directory ROOSTER_LISTEN=127.0.0.1:0 target/release/rooster
 ```
 
-## 构建与运行
-
-需要稳定版 Rust（1.89+）、系统 SQLite（3.38+）、Unix 环境。仓库内包含预构建控制台，修改前端需要 Node.js 24 和 pnpm 10。macOS 打包需要 Xcode Command Line Tools。
-
-```sh
-cargo build --release --locked
-# 使用隔离目录试运行，实际端口见终端
-ROOSTER_DATA_DIR="$(mktemp -d)" ROOSTER_LISTEN=127.0.0.1:0 target/release/rooster
-```
-
-```sh
-cd web && pnpm install --frozen-lockfile && cd ..
-make test
-make package-darwin
-```
-
-桌面应用默认本地临时签名，可通过 `ROOSTER_SIGN_IDENTITY` 指定签名身份。点击菜单栏的橙色心电图标可打开控制台、查看实际监听地址或发送测试通知。应用运行期间，如果菜单栏空间不足，可在 Finder 中再次双击同一个应用打开控制台。任务失败通知可能显示任务名称。
-
-## 测试
-
-- `cargo test --locked` 运行单元测试和服务集成测试。默认功能使用独立临时目录、随机回环端口及仓库中的前端资源和 Go 数据样本，无需安装 Go 或 Node.js。
-- `make test` 重建前端和 Release 服务，运行格式、编译、Clippy、Release 测试和前端 lint。
-- `make test-browser` 使用本机 Chrome 验证 Agent 文档复制、任务创建、执行和日志展示。已执行 `make test` 时可直接运行 `cd web && pnpm test`。
-- `cargo bench --locked --bench resources` 在 macOS 测量 Release 服务。HTTP 迁移的对比数据及复现方法见 [Axum 评估](docs/http-migration.md)。可选的 Go 实机往返测试和各测量场景见[迁移验收记录](docs/migration-audit.md#复现测试和测量)。
-
 ## 运行环境
 
 | 变量 | 默认行为 |
@@ -65,10 +68,32 @@ make package-darwin
 
 日志按执行记录存放，每 20 MiB 轮转，最多保留三份 gzip 归档，轮转时清理超过 14 天的归档。历史记录清理需在控制台预览并确认。删除任务时同时清除其历史和受管日志。
 
-仅监听 IPv4 回环地址。API 无身份认证，本机用户可调用接口执行命令，勿向外网暴露。参阅 [API 文档](docs/agent/references/api.md) 和 [架构说明](docs/architecture.md)。
-
-## 异常退出与验收
+## 退出与恢复
 
 正常退出会停止受管进程组。命令组长退出时，同组遗留进程也会被清理。管理器被强杀时，子进程仍可能存活。重启后，若上次监督执行的进程组仍存在，控制台显示「停止中」并暂停该任务的新启动。管理器不会向数据库记录的旧 PID 发送终止信号。旧组消失后，仍启用的常驻任务恢复监督。手动、定时执行和主动脱离进程组的程序需要单独核实。请先核对命令、进程归属和连接状态，避免重复启动。
 
-[迁移验收报告](docs/migration-audit.md) 记录了测试环境、复现命令、限制及切换建议。
+[Go 到 Rust 迁移验收报告](docs/migration-audit.md) 记录了测试环境、复现命令、限制及切换建议。
+
+## 服务架构与资源占用
+
+Axum 在 Tokio 单线程运行时上处理 HTTP/1 请求。调度器通过定时器、写请求通知和子进程退出信号唤醒。SQLite、进程管理和日志解压保留同步实现，使用最多 3 个线程的阻塞池。这个上限不限制任务并发数，任务并发由 `ROOSTER_MAX_CONCURRENT` 和 `ROOSTER_MAX_PER_TASK` 控制。详见[架构说明](docs/architecture.md)。
+
+在 macOS ARM64 上，迁移前的 tiny_http 服务空闲时有 8 个线程，迁移后的纯服务复测为 2 个线程，空库 RSS 约 8.1 MiB。8 并发测试中服务端 CPU 占用下降，空任务列表吞吐也有所下降。二进制体积增大，全量编译变慢。完整数据、测试口径及限制见 [Axum 迁移评估](docs/http-migration.md)。
+
+## 测试与基准
+
+- `cargo test --locked` 运行单元测试和服务集成测试。默认功能使用独立临时目录、随机回环端口及仓库中的前端资源和 Go 数据样本，无需安装 Go 或 Node.js。
+- 前端相关测试需先运行 `(cd web && pnpm install --frozen-lockfile)`。`make test` 重建前端和 Release 服务，运行格式、编译、Clippy、Release 测试和前端 lint。
+- `make test-browser` 使用本机 Chrome 验证 Agent 文档复制、任务创建、执行和日志展示。已执行 `make test` 时可直接运行 `cd web && pnpm test`。
+
+在 macOS 上测量 Release 版服务，基准使用临时空库和随机回环端口。
+
+```sh
+# 启动、空闲资源、短进程、日志轮转及最多 1,000 条任务
+cargo bench --locked --bench resources
+
+# 空闲 36 秒后，分别以 1 和 8 个客户端测试健康检查与空任务列表
+IDLE_SECONDS=36 HTTP_BENCH=1 cargo bench --locked --bench resources
+```
+
+其他测量场景及可选的 Go 实机往返测试见[迁移验收记录](docs/migration-audit.md#复现测试和测量)。
