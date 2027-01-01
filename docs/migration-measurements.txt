@@ -1,0 +1,174 @@
+macOS ARM64, libproc. before = 9069c7f, go-old = 96c86ae, final = audited Rust.
+
+[go-old.start]
+ready ms 39.28 bytes 17546498
+ready ms 20.22 bytes 17546498
+ready ms 20.4 bytes 17546498
+ready ms 19.57 bytes 17546498
+ready ms 20.25 bytes 17546498
+
+[go-old.clean]
+timebase 125 3
+ready ms 23.34 bytes 17546498
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 20560 10016 10 11 0 2 2 0.0 6.001
+list10 21648 10752 10 11 0 50 70 72.136 0.002
+idle10 21648 10752 10 11 0 2 2 0.001 5.004
+list100 25648 13520 13 11 0 11 31 89.762 0.002
+idle100 25648 13520 13 11 2 5 6 0.003 5.005
+list1000 33568 21856 16 11 2 24 87 99.627 0.018
+idle1000 33568 21856 16 11 0 1 1 0.0 5.005
+
+[go-old.workers]
+timebase 125 3
+ready ms 21.99 bytes 17546498
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 20464 9952 9 11 1 2 2 0.001 6.004
+workers 22912 12016 19 21 146 155 155 0.009 5.005
+child RSS KiB 9760
+stopped 23136 12128 19 11 0 11 17 0.006 4.004
+
+[go-old.perf]
+timebase 125 3
+ready ms 23.14 bytes 17546498
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 20480 9936 10 11 0 2 2 0.002 6.005
+fast0 24144 12864 13 11 20 909 2573 65.722 0.14
+fast1 25568 14256 13 11 44 976 2535 62.922 0.107
+fast2 25936 14624 13 11 79 984 2546 56.15 0.102
+output 27248 15792 14 13 0 173 3493 146.306 0.051
+archives 3
+tails 28144 15536 14 11 0 74 111 95.127 0.031
+recovered 28144 15536 14 11 3 6 8 0.005 4.005
+ps cpu time 0:00.39 usage cpu s 0.385
+list10 28160 15536 14 11 0 28 40 67.305 0.001
+idle10 28160 15536 14 11 0 4 4 0.001 5.005
+list100 29040 15056 15 11 0 16 78 141.629 0.003
+idle100 29040 15056 15 11 0 2 2 0.001 5.005
+list1000 34096 22016 15 11 0 21 66 96.135 0.019
+idle1000 34096 22016 15 11 0 1 1 0.0 5.005
+
+[before.start]
+ready ms 48.06 bytes 3506672
+ready ms 78.11 bytes 3506672
+ready ms 104.8 bytes 3506672
+ready ms 41.4 bytes 3506672
+ready ms 42.25 bytes 3506672
+
+[before.clean]
+timebase 125 3
+ready ms 41.24 bytes 3506672
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 8080 3392 7 8 6 30 31 0.012 6.001
+list10 8592 3824 7 8 0 0 4 37.55 0.001
+idle10 8592 3824 7 8 8 25 31 0.029 5.005
+list100 9648 4864 7 8 0 0 4 64.459 0.002
+idle100 9648 4864 7 8 5 24 27 0.045 5.005
+list1000 19056 14064 7 8 0 0 23 71.714 0.012
+idle1000 19136 14144 7 8 3 25 34 0.27 5.005
+
+[before.workers]
+timebase 125 3
+ready ms 41.81 bytes 3506672
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 8064 3376 7 8 0 30 30 0.014 6.004
+workers 9040 4320 17 28 4 25 27 0.018 5.005
+child RSS KiB 9760
+stopped 8592 3872 7 8 4 19 21 0.035 4.002
+
+[before.perf]
+timebase 125 3
+ready ms 44.06 bytes 3506672
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 8096 3408 7 8 8 30 34 0.014 6.005
+fast0 9104 4352 7 8 0 1 334 25.823 0.119
+fast1 9536 4752 7 8 0 1 357 14.261 0.212
+fast2 9744 4944 7 8 0 1 352 15.445 0.225
+output 9952 5088 7 8 0 1 129 34.204 0.197
+archives 3
+tails 85744 80912 7 8 0 0 18 97.523 0.07
+recovered 85744 80912 7 8 1 20 21 0.014 4.005
+ps cpu time 0:00.24 usage cpu s 0.241
+list10 85808 80944 7 8 0 0 3 40.489 0.001
+idle10 85808 80944 7 8 8 25 28 0.027 5.003
+list100 86384 81488 7 8 0 0 4 64.782 0.002
+idle100 86384 81488 7 8 6 25 29 0.057 5.005
+list1000 46000 38528 7 8 0 0 5 72.635 0.011
+idle1000 46000 38528 7 8 5 24 35 0.337 5.005
+
+[final-bin.start]
+ready ms 144.01 bytes 3593792
+ready ms 43.03 bytes 3593792
+ready ms 41.67 bytes 3593792
+ready ms 38.01 bytes 3593792
+ready ms 41.17 bytes 3593792
+
+[final.clean]
+timebase 125 3
+ready ms 41.04 bytes 3593792
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 8192 3440 8 15 0 0 0 0.0 6.005
+list10 8624 3792 8 15 0 0 4 40.427 0.001
+idle10 8624 3792 8 15 0 0 0 0.0 5.005
+list100 8848 4000 8 15 0 0 4 58.012 0.002
+idle100 8848 4000 8 15 0 0 0 0.0 5.005
+list1000 10672 5600 8 15 0 0 6 69.279 0.009
+idle1000 10672 5600 8 15 0 0 0 0.0 5.003
+
+[final-bin.workers]
+timebase 125 3
+ready ms 45.1 bytes 3593792
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 8192 3424 8 15 0 0 0 0.0 6.001
+workers 9152 4384 18 55 0 0 0 0.0 5.005
+child RSS KiB 9760
+stopped 8704 3920 8 15 0 0 2 0.004 4.005
+
+[final.perf]
+timebase 125 3
+ready ms 42.48 bytes 3593792
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 8208 3456 8 15 0 0 0 0.0 6.005
+fast0 9040 4256 8 15 0 0 447 47.081 0.075
+fast1 9296 4464 8 15 0 0 436 40.072 0.053
+fast2 9456 4608 8 15 0 0 415 37.935 0.05
+output 9664 4752 8 15 1 1 130 63.82 0.078
+archives 3
+tails 9888 4976 8 15 0 0 13 97.77 0.078
+recovered 9888 4976 8 15 0 0 0 0.0 4.005
+ps cpu time 0:00.21 usage cpu s 0.21
+list10 9968 5024 8 15 0 0 4 30.259 0.001
+idle10 9968 5024 8 15 0 0 0 0.0 5.003
+list100 10064 5088 8 15 0 0 3 60.592 0.002
+idle100 10064 5088 8 15 0 0 0 0.0 5.005
+list1000 11648 6320 8 15 0 0 21 62.326 0.01
+idle1000 11648 6320 8 15 0 0 0 0.0 5.005
+soak0 11648 6320 8 15 0 0 0 0.0 10.005
+soak1 11648 6048 8 15 0 0 0 0.0 10.004
+soak2 11648 5568 8 15 0 1 1 0.002 10.005
+soak3 11648 5568 8 15 0 0 0 0.0 10.003
+soak4 11648 5568 8 15 0 0 0 0.0 10.005
+soak5 11648 5568 8 15 1 1 1 0.007 10.0
+soak6 11648 5568 8 15 0 0 0 0.0 10.004
+soak7 11648 5568 8 15 0 0 0 0.0 10.003
+soak8 11648 5568 8 15 0 1 1 0.005 10.005
+soak9 11648 5568 8 15 0 0 0 0.0 10.0
+soak10 11648 5568 8 15 0 0 0 0.0 10.005
+soak11 11648 5568 8 15 0 1 1 0.003 10.003
+
+[go-tray]
+timebase 125 3
+ready ms 772.62 bytes 41538210
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 119328 46929 19 25 298 3692 5201 2.407 6.004
+
+[before desktop]
+ready ms 433.98 bytes 3522160
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 75776 13632 13 8 10 34 61 n/a 6.001
+
+[final desktop]
+timebase 125 3
+ready ms 134.76 bytes 3608544
+stage rssKiB footprintKiB threads fd pkg interrupt ctx cpu% seconds
+idle 75664 13424 12 15 2 4 22 0.021 6.005
